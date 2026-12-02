@@ -141,14 +141,13 @@ fn main() -> PlaygroundResult<()> {
     let trader_key = trader.x_only_public_key().0.serialize().to_vec();
     let ac_initializer_key = ac_initializer.x_only_public_key().0.serialize().to_vec();
 
-    let core_type = builder.actor_type_handle("dexc::DexCore", "DexCoreCapsule")?;
+    let core_type = builder.actor_type_handle("dexc::DexCore", "DexCoreState")?;
     let pair_type = builder.actor_type_handle("dexp::DexPair", "DexPairState")?;
     let m_asset_type = builder.actor_type_handle("m_asset::MintableToken", "AssetCapsule")?;
     let k_asset_type = builder.actor_type_handle("k_asset::KasToken", "AssetCapsule")?;
 
-    // 2. Launch the Core with an empty four-slot registry. The authored Core
-    // state carries PairRegistry, while its external capsule exposes a digest.
-    let core_initial = core_state(&governor_key, &core_type, &pair_type, vec![0; 384], 0);
+    // 2. Launch the Core with an empty four-slot registry.
+    let core_initial = core_state(&governor_key, &core_type, &pair_type, vec![0; REGISTRY_RECORDS_BYTES], 0);
     let core_root = launch_actor(&builder, "dexc::DexCore", core_initial.clone(), CORE_VALUE, 0xa0)?;
 
     // 3. Launch asset A's MAsset minter and mint its entire supply to the
@@ -239,8 +238,8 @@ fn main() -> PlaygroundResult<()> {
     let core_registered_once = core_state(&governor_key, &core_type, &pair_type, records_once, 1);
     let core_once = CovenantOutput::from_tx(&register_ab, 0)?;
 
-    // 7. The successor Core births A/C the same way. The final registry
-    // preimage now has two records and is the proof consumed by reserve movement.
+    // 7. The successor Core births A/C the same way. Its registry now has two
+    // records for the Pair to read when moving reserves.
     let ac_active = pair_state(&ac_config, true, 0, 0);
     let register_ac_context = TxContext::new()
         .actor_input("dexc::DexCore", core_registered_once, ac_config.register_call(&governor), core_once.outpoint, core_once.utxo, 0)
@@ -258,7 +257,7 @@ fn main() -> PlaygroundResult<()> {
     let register_ac = builder.build(&register_ac_context)?;
     let ac_pair_id = CovenantOutput::from_tx(&register_ac, 1)?.covenant_id;
     let records = registry_records(&[ab_config.record(ab_pair_id), ac_config.record(ac_pair_id)]);
-    let core_registered = core_state(&governor_key, &core_type, &pair_type, records.clone(), 2);
+    let core_registered = core_state(&governor_key, &core_type, &pair_type, records, 2);
     let core_registered_output = CovenantOutput::from_tx(&register_ac, 0)?;
 
     // 8. Fund A/B's KAS reserve through KAsset's normal transfer entry. The
@@ -330,7 +329,7 @@ fn main() -> PlaygroundResult<()> {
         .actor_input(
             "dexp::DexPair",
             ab_after_swap,
-            EntryCall::new("move_reserve").args(args![asset_a_root.covenant_id(), ac_pair_id, 1, registry_preimage(&records, 2)]),
+            EntryCall::new("move_reserve").args(args![asset_a_root.covenant_id(), ac_pair_id, 1]),
             ab_after_swap_output.outpoint,
             ab_after_swap_output.utxo,
             0,
@@ -406,20 +405,13 @@ fn registry_records(records: &[[Hash; 3]]) -> Vec<u8> {
         .collect()
 }
 
-fn registry_preimage(records: &[u8], count: i64) -> Vec<u8> {
-    assert_eq!(records.len(), REGISTRY_RECORDS_BYTES);
-    records.iter().copied().chain(count.to_le_bytes()).collect()
-}
-
 fn core_state(governor: &[u8], core_type: &[u8], pair_type: &[u8], records: Vec<u8>, count: i64) -> BTreeMap<String, ArtifactValue> {
     state! {
         governor: governor.to_vec(),
         core_type: core_type.to_vec(),
         pair_type: pair_type.to_vec(),
-        pairs: state! {
-            records: records,
-            count: count,
-        },
+        pair_records: records,
+        pair_count: count,
     }
 }
 
@@ -485,7 +477,7 @@ mod tests {
         let base_id = Hash::from_bytes([0x44; 32]);
         let governor = demo_keypair(0x31).x_only_public_key().0.serialize().to_vec();
         let attacker = demo_keypair(0x36).x_only_public_key().0.serialize().to_vec();
-        let core_type = builder.actor_type_handle("dexc::DexCore", "DexCoreCapsule")?;
+        let core_type = builder.actor_type_handle("dexc::DexCore", "DexCoreState")?;
         let pair_type = builder.actor_type_handle("dexp::DexPair", "DexPairState")?;
         let config = PairConfig {
             initializer: governor.clone(),
@@ -498,7 +490,7 @@ mod tests {
         };
         let pair = pair_state(&config, true, 0, 0);
         let records = registry_records(&[config.record(source_pair_id), config.record(target_pair_id)]);
-        let core = core_state(&governor, &core_type, &pair_type, records.clone(), 2);
+        let core = core_state(&governor, &core_type, &pair_type, records, 2);
         let reserves = [
             (
                 "m_asset::MintableToken",
@@ -525,7 +517,7 @@ mod tests {
                 .actor_input(
                     "dexp::DexPair",
                     pair.clone(),
-                    EntryCall::new("move_reserve").args(args![*asset_id, target_pair_id, 1, registry_preimage(&records, 2)]),
+                    EntryCall::new("move_reserve").args(args![*asset_id, target_pair_id, 1]),
                     demo_outpoint(0xa0, 0),
                     builder.covenant_utxo("dexp::DexPair", pair.clone(), PAIR_VALUE, 0, false, Some(source_pair_id))?,
                     0,
