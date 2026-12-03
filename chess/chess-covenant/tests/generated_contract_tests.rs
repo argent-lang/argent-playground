@@ -153,19 +153,31 @@ fn size_snapshots() -> [SizeSnapshot; 12] {
 #[test]
 fn generated_artifact_contains_the_complete_chess_application() {
     let artifact = artifact();
-    let actors = artifact.argent.actors.iter().map(|actor| actor.name.as_str()).collect::<Vec<_>>();
+    let actors = artifact.argent.actors.keys().map(String::as_str).collect::<BTreeSet<_>>();
     let contracts = artifact.sil_abi.contracts.keys().map(String::as_str).collect::<BTreeSet<_>>();
-    let expected =
-        ["League", "Player", "Mux", "Pawn", "Knight", "Vert", "Horiz", "Diag", "King", "Castle", "CastleChallengePrep", "Settle"];
+    let expected = BTreeSet::from([
+        "League",
+        "Player",
+        "Mux",
+        "Pawn",
+        "Knight",
+        "Vert",
+        "Horiz",
+        "Diag",
+        "King",
+        "Castle",
+        "CastleChallengePrep",
+        "Settle",
+    ]);
 
     assert_eq!(actors, expected);
-    assert_eq!(contracts, expected.into_iter().collect());
+    assert_eq!(contracts, expected);
 }
 
 #[test]
 fn generated_artifact_uses_compact_chess_state_fields() {
     let artifact = artifact();
-    let game = artifact.argent.states.iter().find(|state| state.name == "GameState").expect("GameState exists");
+    let game = artifact.state("GameState").expect("GameState exists");
     assert_eq!(
         game.fields.iter().map(|field| (field.name.as_str(), field.ty.clone())).collect::<Vec<_>>(),
         [
@@ -196,7 +208,7 @@ fn generated_artifact_uses_compact_chess_state_fields() {
         .sum::<usize>();
     assert_eq!(authored_size, 148);
 
-    let settle = artifact.argent.states.iter().find(|state| state.name == "SettleState").expect("SettleState exists");
+    let settle = artifact.state("SettleState").expect("SettleState exists");
     let status = settle.fields.last().expect("SettleState has a status field");
     assert_eq!(status.name, "status");
     assert_eq!(status.ty, TypeArtifact::Byte);
