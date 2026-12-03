@@ -1,18 +1,12 @@
 const int MAX_PAIRS = 4;
 const int PAIR_RECORD_BYTES = 96;
 const int PAIR_RECORDS_BYTES = 384;
-const int PAIR_REGISTRY_BYTES = 392;
 
 // Pair records are packed linearly as:
 //
 //     pair covenant id | quote asset covenant id | base asset covenant id
 //
-// Four fixed slots keep this demo bounded. Replacing the linear digest with a
-// Merkle root later changes registry proofs, not the pair or swap protocol.
-state PairRegistry {
-    byte[384] records;
-    int count;
-}
+// Four fixed slots keep the registry bounded.
 
 fn pair_record_id(byte[384] records, int index) -> cov_id {
     require(index >= 0);
@@ -50,14 +44,12 @@ fn registry_contains_pair(
 }
 
 fn registry_authorizes_asset(
-    byte[392] registry,
+    byte[384] records,
+    int count,
     int index,
     cov_id pair_id,
     cov_id asset_id
 ) -> bool {
-    byte[384] records = byte[384](registry.slice(0, PAIR_RECORDS_BYTES));
-    int count = OpBin2Num(registry.slice(PAIR_RECORDS_BYTES, PAIR_REGISTRY_BYTES));
-
     require(count >= 0);
     require(count <= MAX_PAIRS);
     require(index >= 0);

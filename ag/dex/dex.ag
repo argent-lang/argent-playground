@@ -4,22 +4,15 @@ import "./dex_registry.ag";
 // Core and Pair share source types while compiling as independent apps and
 // launching under independent covenant ids.
 
-// The core commits to one Pair implementation through authored capsule state.
+// The core commits to one Pair implementation through its state.
 // Each registration genesis-creates a distinct Pair covenant using that handle.
-state DexCoreCapsule {
+state DexCoreState {
     pubkey governor;
-    actor_type<DexCoreCapsule> core_type;
+    actor_type<DexCoreState> core_type;
     actor_type<DexPairState> pair_type;
 
-    // Pair apps bind to a stable, fixed-size Core handle instead of carrying
-    // the full registry bytes in that handle. The capsule exposes only this
-    // digest; DexCoreState expands it into the typed registry used by Core.
-    // Reserve moves still understand and prove its current preimage.
-    virtual pairs;
-}
-
-state DexCoreState expands DexCoreCapsule {
-    pairs: PairRegistry;
+    byte[384] pair_records;
+    int pair_count;
 }
 
 state DexPairState {
@@ -27,7 +20,7 @@ state DexPairState {
     bool initialized;
 
     cov_id core_id;
-    actor_type<DexCoreCapsule> core_type;
+    actor_type<DexCoreState> core_type;
 
     cov_id quote_id;
     actor_type<AssetCapsule> quote_type;
@@ -66,17 +59,17 @@ actor DexCore owns DexCoreState {
         require(quote_id != base_id);
         require(quote_per_base_num > 0);
         require(quote_per_base_den > 0);
-        require(pairs.count >= 0);
-        require(pairs.count < MAX_PAIRS);
-        require(!registry_contains_pair(pairs.records, pairs.count, pair_id));
+        require(pair_count >= 0);
+        require(pair_count < MAX_PAIRS);
+        require(!registry_contains_pair(pair_records, pair_count, pair_id));
 
-        int offset = pairs.count * PAIR_RECORD_BYTES;
+        int offset = pair_count * PAIR_RECORD_BYTES;
         byte[384] next_records = byte[384](
-            pairs.records.slice(0, offset)
+            pair_records.slice(0, offset)
                 + byte[](pair_id)
                 + byte[](quote_id)
                 + byte[](base_id)
-                + pairs.records.slice(offset + PAIR_RECORD_BYTES, PAIR_RECORDS_BYTES)
+                + pair_records.slice(offset + PAIR_RECORD_BYTES, PAIR_RECORDS_BYTES)
         );
 
         DexPairState pair_state = {
@@ -103,18 +96,15 @@ actor DexCore owns DexCoreState {
             governor: governor,
             core_type: core_type,
             pair_type: pair_type,
-            pairs: PairRegistry {
-                records: next_records,
-                count: pairs.count + 1,
-            },
+            pair_records: next_records,
+            pair_count: pair_count + 1,
         };
 
         require(next.value == self.value);
         become next <- DexCore(next_core);
     }
 
-    // Reserve migration reads the current registry through this unchanged core
-    // input/output pair. The linear preimage is supplied to the migrating Pair.
+    // A Pair reads the current registry while this Core continues unchanged.
     entry witness_registry() emits next: DexCore {
         require(next.value == self.value);
         become next <- self;
@@ -164,14 +154,12 @@ actor DexPair owns DexPairState {
         AssetCapsule quote_reserve = {
             owner: byte[32](self.cov_id),
             owner_kind: OWNER_COVID,
-            policy: quote_payment.policy,
             amount: quote_payment.amount,
         };
 
         AssetCapsule base_payout = {
             owner: quote_payment.owner,
             owner_kind: OWNER_KEY,
-            policy: base_reserve.policy,
             amount: base_reserve.amount,
         };
 
@@ -203,13 +191,12 @@ actor DexPair owns DexPairState {
         become next <- DexPair(next_pair);
     }
 
-    // Moving either reserve to another Pair requires a current Core registry
-    // proof that the target Pair is registered for the selected asset.
+    // Moving either reserve to another Pair checks the current Core registry
+    // to make sure the target Pair is registered for the selected asset.
     entry move_reserve(
         cov_id asset_id,
         cov_id target_pair_id,
-        int target_pair_index,
-        byte[392] registry_preimage
+        int target_pair_index
     )
     observes registry by self.core_id {
         inputs {
@@ -241,10 +228,10 @@ actor DexPair owns DexPairState {
             require(!quote_id.co_spent());
         }
 
-        DexCoreCapsule core_state = state(registry.inputs.core);
-        require(blake3(byte[](registry_preimage)) == core_state.pairs);
+        DexCoreState core_state = state(registry.inputs.core);
         require(registry_authorizes_asset(
-            registry_preimage,
+            core_state.pair_records,
+            core_state.pair_count,
             target_pair_index,
             target_pair_id,
             asset_id
@@ -257,7 +244,6 @@ actor DexPair owns DexPairState {
         AssetCapsule moved_reserve = {
             owner: byte[32](target_pair_id),
             owner_kind: OWNER_COVID,
-            policy: reserve_state.policy,
             amount: reserve_state.amount,
         };
 
